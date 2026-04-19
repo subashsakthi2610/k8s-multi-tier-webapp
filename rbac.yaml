@@ -1,0 +1,185 @@
+# ──────────────────────────────────────────────────────────────
+# RBAC — ServiceAccounts + Roles + RoleBindings
+# Principle of least privilege: each service only gets what it needs
+# ──────────────────────────────────────────────────────────────
+
+# ── Auth Service Account ──────────────────────────────────────
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: auth-sa
+  namespace: webapp
+  labels:
+    app: auth-service
+automountServiceAccountToken: false   # Disable auto-mount — only mount if needed
+
+---
+# Auth Role: can only read its own secrets and configmaps
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: auth-role
+  namespace: webapp
+rules:
+  - apiGroups: [""]
+    resources: ["secrets", "configmaps"]
+    resourceNames: ["auth-secret", "auth-config"]
+    verbs: ["get"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: auth-rolebinding
+  namespace: webapp
+subjects:
+  - kind: ServiceAccount
+    name: auth-sa
+    namespace: webapp
+roleRef:
+  kind: Role
+  apiGroup: rbac.authorization.k8s.io
+  name: auth-role
+
+---
+# ── API Service Account ───────────────────────────────────────
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: api-sa
+  namespace: webapp
+  labels:
+    app: api-service
+automountServiceAccountToken: false
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: api-role
+  namespace: webapp
+rules:
+  - apiGroups: [""]
+    resources: ["secrets", "configmaps"]
+    resourceNames: ["api-secret", "api-config"]
+    verbs: ["get"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: api-rolebinding
+  namespace: webapp
+subjects:
+  - kind: ServiceAccount
+    name: api-sa
+    namespace: webapp
+roleRef:
+  kind: Role
+  apiGroup: rbac.authorization.k8s.io
+  name: api-role
+
+---
+# ── Frontend Service Account ──────────────────────────────────
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: frontend-sa
+  namespace: webapp
+  labels:
+    app: frontend
+automountServiceAccountToken: false
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: frontend-role
+  namespace: webapp
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["frontend-config"]
+    verbs: ["get"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: frontend-rolebinding
+  namespace: webapp
+subjects:
+  - kind: ServiceAccount
+    name: frontend-sa
+    namespace: webapp
+roleRef:
+  kind: Role
+  apiGroup: rbac.authorization.k8s.io
+  name: frontend-role
+
+---
+# ── NetworkPolicy: isolate tiers from each other ─────────────
+# Only frontend can call api-service
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-network-policy
+  namespace: webapp
+spec:
+  podSelector:
+    matchLabels:
+      app: api-service
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: frontend
+      ports:
+        - port: 8002
+
+---
+# Only api-service can call auth-service
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: auth-network-policy
+  namespace: webapp
+spec:
+  podSelector:
+    matchLabels:
+      app: auth-service
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: api-service
+      ports:
+        - port: 8001
+
+---
+# Only auth-service and api-service can reach MySQL
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mysql-network-policy
+  namespace: webapp
+spec:
+  podSelector:
+    matchLabels:
+      app: mysql
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: auth-service
+        - podSelector:
+            matchLabels:
+              app: api-service
+      ports:
+        - port: 3306

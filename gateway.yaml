@@ -1,0 +1,133 @@
+# ──────────────────────────────────────────────────────────────
+# Gateway API + cert-manager
+# Handles: external traffic routing + automated SSL/TLS
+# ──────────────────────────────────────────────────────────────
+
+# ClusterIssuer: tells cert-manager to use Let's Encrypt for free SSL certs
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: your-email@yourdomain.com       # Replace with your email
+    privateKeySecretRef:
+      name: letsencrypt-prod-key
+    solvers:
+      - http01:
+          ingress:
+            class: nginx
+
+---
+# Certificate: cert-manager auto-provisions and renews this TLS cert
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: webapp-tls
+  namespace: webapp
+spec:
+  secretName: webapp-tls-secret           # Secret where the cert is stored
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  dnsNames:
+    - yourdomain.com
+    - api.yourdomain.com
+    - auth.yourdomain.com
+
+---
+# GatewayClass: defines which controller manages the Gateway (nginx here)
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: nginx
+spec:
+  controllerName: k8s.nginx.org/nginx-gateway-controller
+
+---
+# Gateway: the actual load balancer entry point — listens on 80 + 443
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: webapp-gateway
+  namespace: webapp
+spec:
+  gatewayClassName: nginx
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Same
+    - name: https
+      protocol: HTTPS
+      port: 443
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: webapp-tls-secret       # References the cert-manager certificate
+      allowedRoutes:
+        namespaces:
+          from: Same
+
+---
+# HTTPRoute: route /api/* → api-service, /auth/* → auth-service, /* → frontend
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: webapp-routes
+  namespace: webapp
+spec:
+  parentRefs:
+    - name: webapp-gateway
+  hostnames:
+    - "yourdomain.com"
+    - "api.yourdomain.com"
+    - "auth.yourdomain.com"
+  rules:
+    # Auth routes
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /auth
+      backendRefs:
+        - name: auth-service
+          port: 80
+
+    # API routes
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api
+      backendRefs:
+        - name: api-service
+          port: 80
+
+    # Frontend — catch-all
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: frontend
+          port: 80
+
+---
+# HTTPRoute: redirect all HTTP → HTTPS automatically
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: http-to-https-redirect
+  namespace: webapp
+spec:
+  parentRefs:
+    - name: webapp-gateway
+      sectionName: http
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301

@@ -1,0 +1,123 @@
+# ──────────────────────────────────────────────────────────────
+# Auth Service — ConfigMap + Secret + Deployment + Service + HPA
+# Tier: Auth Layer (JWT login / logout / token verify)
+# ──────────────────────────────────────────────────────────────
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: auth-config
+  namespace: webapp
+data:
+  APP_ENV: "production"
+  LOG_LEVEL: "info"
+  TOKEN_EXPIRY: "3600"       # JWT expiry in seconds
+  DB_HOST: "mysql"           # Kubernetes internal DNS name
+  DB_PORT: "3306"
+  DB_NAME: "appdb"
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: auth-secret
+  namespace: webapp
+type: Opaque
+stringData:
+  JWT_SECRET: "replace-with-a-strong-random-secret-in-production"
+  DB_USER: "appuser"
+  DB_PASSWORD: "changeme_in_production"
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: auth-service
+  namespace: webapp
+  labels:
+    app: auth-service
+    tier: auth
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: auth-service
+  template:
+    metadata:
+      labels:
+        app: auth-service
+        tier: auth
+    spec:
+      serviceAccountName: auth-sa
+      containers:
+        - name: auth-service
+          image: your-registry/auth-service:latest
+          ports:
+            - containerPort: 8001
+          envFrom:
+            - configMapRef:
+                name: auth-config
+            - secretRef:
+                name: auth-secret
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "300m"
+              memory: "256Mi"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8001
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8001
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: auth-service
+  namespace: webapp
+  labels:
+    app: auth-service
+    tier: auth
+spec:
+  selector:
+    app: auth-service
+  ports:
+    - port: 80
+      targetPort: 8001
+  type: ClusterIP
+
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: auth-hpa
+  namespace: webapp
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: auth-service
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
